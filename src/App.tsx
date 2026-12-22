@@ -88,6 +88,8 @@ import { AuthScreen } from './components/auth/AuthScreen';
 import { MessagePane } from './components/chat/MessagePane';
 import { Avatar } from './components/common/Avatar';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { OfflineIndicator } from './components/common/OfflineIndicator';
+import { PWAInstallButton } from './components/common/PWAInstallButton';
 import { ServerIcon } from './components/common/ServerIcon';
 import { XeliLogo } from './components/common/XeliLogo';
 import { MemberPanel } from './components/layout/MemberPanel';
@@ -510,7 +512,8 @@ function XeliTalkShell() {
           Connect. Chat. Create.
         </span>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
+          <PWAInstallButton compact />
           <button
             type="button"
             onClick={() => setShowUserSettings(true)}
@@ -1584,6 +1587,7 @@ function XeliTalkShell() {
           </button>
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 }

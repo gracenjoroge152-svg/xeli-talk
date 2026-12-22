@@ -1,0 +1,26 @@
+<svg width="512" height="512" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="xeli-left" x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00E5FF"/>
+      <stop offset="55%" stop-color="#0A84FF"/>
+      <stop offset="100%" stop-color="#0052CC"/>
+    </linearGradient>
+    <linearGradient id="xeli-right" x1="54" y1="8" x2="10" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E2F6FF"/>
+      <stop offset="35%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0066FF"/>
+    </linearGradient>
+    <linearGradient id="xeli-orbit" x1="6" y1="42" x2="58" y2="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00D4FF" stop-opacity="0.15"/>
+      <stop offset="45%" stop-color="#00D4FF"/>
+      <stop offset="85%" stop-color="#7DD3FC"/>
+      <stop offset="100%" stop-color="#0A84FF" stop-opacity="0.25"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#05080D"/>
+  <path d="M12 10H25.5L35 27.5L26 42L12 10Z" fill="url(#xeli-left)"/>
+  <path d="M27.5 34L36.5 22L52 54H38.5L27.5 34Z" fill="url(#xeli-left)"/>
+  <path d="M52 10H39.5L12 54H24.5L52 10Z" fill="url(#xeli-right)"/>
+  <path d="M7 42C14 33 34 22 57 18" stroke="url(#xeli-orbit)" stroke-width="2.8" stroke-linecap="round"/>
+  <circle cx="53.5" cy="18.6" r="2.4" fill="#E0F7FF"/>
+</svg>

@@ -9,6 +9,7 @@ import {
 import { AlertCircle, ArrowRight, CheckCircle2, Eye, EyeOff, Lock, Mail, User } from 'lucide-react';
 import { auth, googleProvider } from '../../firebase/config';
 import { parseFriendlyFirebaseError } from '../../firebase/errors';
+import { PWAInstallButton } from '../common/PWAInstallButton';
 import { XeliLogo } from '../common/XeliLogo';
 
 type AuthMode = 'login' | 'register';
@@ -153,11 +154,18 @@ export const AuthScreen: React.FC = () => {
 
         {/* Right authentication card */}
         <div className="p-7 sm:p-10 flex flex-col justify-center">
-          <div className="flex lg:hidden items-center gap-2.5 mb-6">
-            <XeliLogo size={34} />
-            <span className="font-display text-xl font-extrabold">
-              <span className="text-[#00D4FF]">Xeli</span> Talk
-            </span>
+          <div className="flex lg:hidden items-center justify-between gap-2.5 mb-6">
+            <div className="flex items-center gap-2.5">
+              <XeliLogo size={34} />
+              <span className="font-display text-xl font-extrabold">
+                <span className="text-[#00D4FF]">Xeli</span> Talk
+              </span>
+            </div>
+            <PWAInstallButton compact />
+          </div>
+
+          <div className="hidden lg:flex justify-end mb-4">
+            <PWAInstallButton compact />
           </div>
 
           <div className="mb-6">
