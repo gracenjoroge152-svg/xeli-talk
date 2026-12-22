@@ -22,6 +22,7 @@ import { handleFirestoreError, OperationType } from './errors';
 import type {
   AdminServerSummary,
   AdminUserRecord,
+  BannedUserRecord,
   Channel,
   ChannelType,
   DirectMessageThread,
@@ -1092,12 +1093,14 @@ export async function deleteVoiceSignal(serverId: string, signalId: string): Pro
 export async function fetchAdminDashboardData(): Promise<{
   users: AdminUserRecord[];
   servers: AdminServerSummary[];
+  bannedUsers: BannedUserRecord[];
   fetchedAt: Date;
 }> {
-  const [usersSnap, privateSnap, serversSnap] = await Promise.all([
+  const [usersSnap, privateSnap, serversSnap, bannedSnap] = await Promise.all([
     getDocs(query(collection(db, 'users'), limit(250))),
     getDocs(query(collection(db, 'usersPrivate'), limit(250))),
     getDocs(query(collection(db, 'servers'), limit(100))),
+    getDocs(query(collection(db, 'bannedUsers'), limit(250))),
   ]);
 
   const privateByUid = new Map<string, UserPrivate>();
@@ -1105,19 +1108,29 @@ export async function fetchAdminDashboardData(): Promise<{
     privateByUid.set(d.id, d.data() as UserPrivate);
   });
 
+  const bannedByUid = new Map<string, BannedUserRecord>();
+  const bannedUsers: BannedUserRecord[] = bannedSnap.docs
+    .map((d) => d.data() as BannedUserRecord)
+    .sort((a, b) => (b.bannedAt?.toMillis?.() ?? 0) - (a.bannedAt?.toMillis?.() ?? 0));
+  bannedUsers.forEach((b) => bannedByUid.set(b.uid, b));
+
   const userNameByUid = new Map<string, string>();
   const users: AdminUserRecord[] = usersSnap.docs
     .map((d) => {
       const profile = d.data() as UserProfile;
       const priv = privateByUid.get(d.id);
+      const ban = bannedByUid.get(d.id);
       userNameByUid.set(profile.uid, profile.displayName);
       return {
         ...profile,
-        email: priv?.email || '',
+        email: priv?.email || ban?.email || '',
         compactMode: priv?.compactMode,
         notificationsEnabled: priv?.notificationsEnabled,
         soundEnabled: priv?.soundEnabled,
         showOnlineStatus: priv?.showOnlineStatus,
+        isBanned: Boolean(ban),
+        banReason: ban?.reason || '',
+        bannedAt: ban?.bannedAt ?? null,
       };
     })
     .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
@@ -1147,6 +1160,75 @@ export async function fetchAdminDashboardData(): Promise<{
 
   servers.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
 
-  return { users, servers, fetchedAt: new Date() };
+  return { users, servers, bannedUsers, fetchedAt: new Date() };
+}
+
+export function subscribeMyBanStatus(
+  uid: string,
+  onData: (ban: BannedUserRecord | null) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'bannedUsers', uid),
+    (snap) => {
+      onData(snap.exists() ? (snap.data() as BannedUserRecord) : null);
+    },
+    () => {
+      onData(null);
+    }
+  );
+}
+
+export async function banUserAdmin(
+  adminEmail: string,
+  target: Pick<AdminUserRecord, 'uid' | 'email' | 'displayName'>,
+  reason: string
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'bannedUsers', target.uid), {
+      uid: target.uid,
+      email: (target.email || '').slice(0, 160),
+      displayName: (target.displayName || 'User').slice(0, 40),
+      reason: (reason.trim() || 'Violated community guidelines').slice(0, 300),
+      bannedBy: adminEmail,
+      bannedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `bannedUsers/${target.uid}`);
+  }
+}
+
+export async function unbanUserAdmin(targetUid: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'bannedUsers', targetUid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `bannedUsers/${targetUid}`);
+  }
+}
+
+export async function setUserPremiumAdmin(targetUid: string, isPremium: boolean): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', targetUid), {
+      isPremium,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+  }
+}
+
+export async function kickMemberAdmin(serverId: string, memberId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'servers', serverId, 'members', memberId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `servers/${serverId}/members/${memberId}`);
+  }
+}
+
+export async function deleteServerAdmin(serverId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'servers', serverId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `servers/${serverId}`);
+  }
 }
 

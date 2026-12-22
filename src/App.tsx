@@ -3,6 +3,7 @@ import { onAuthStateChanged, sendEmailVerification, signOut, type User } from 'f
 import {
   AlertCircle,
   AlertTriangle,
+  Ban,
   Bell,
   ChevronDown,
   Compass,
@@ -54,6 +55,7 @@ import {
   subscribeDMMessages,
   subscribeDMThreads,
   subscribeFriendships,
+  subscribeMyBanStatus,
   subscribeNotifications,
   subscribeServer,
   subscribeServerChannels,
@@ -72,6 +74,7 @@ import {
 import {
   OWNER_ADMIN_EMAIL,
   type ActiveNavSection,
+  type BannedUserRecord,
   type Channel,
   type ChannelType,
   type DirectMessageThread,
@@ -115,6 +118,7 @@ function XeliTalkShell() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [privateData, setPrivateData] = useState<UserPrivate | null>(null);
+  const [myBan, setMyBan] = useState<BannedUserRecord | null>(null);
   const [bootError, setBootError] = useState('');
 
   // Navigation state
@@ -234,7 +238,16 @@ function XeliTalkShell() {
 
   // User-scoped live subscriptions
   useEffect(() => {
-    if (!uid || !isVerified) return;
+    if (!uid) {
+      setMyBan(null);
+      return;
+    }
+    const unsubBan = subscribeMyBanStatus(uid, setMyBan);
+    return () => unsubBan();
+  }, [uid]);
+
+  useEffect(() => {
+    if (!uid || !isVerified || myBan) return;
     const unsubProfile = subscribeUserProfile(uid, (p) => {
       if (p) setProfile(p);
     });
@@ -251,7 +264,7 @@ function XeliTalkShell() {
       unsubFriends();
       unsubNotifs();
     };
-  }, [uid, isVerified]);
+  }, [uid, isVerified, myBan]);
 
   // Active server live subscriptions
   useEffect(() => {
@@ -506,10 +519,41 @@ function XeliTalkShell() {
     Boolean(firebaseUser.emailVerified) &&
     firebaseUser.email?.toLowerCase() === OWNER_ADMIN_EMAIL.toLowerCase();
 
-  if (navSection === 'admin' && !selectedServerId) {
+  if (myBan && !isSiteAdmin) {
+    return (
+      <div className="h-screen w-screen bg-[#05080D] text-[#F5F8FC] flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl bg-[#090E16] border border-rose-500/35 p-8 text-center shadow-2xl space-y-4">
+          <div className="w-16 h-16 mx-auto rounded-2xl bg-rose-500/15 border border-rose-500/35 flex items-center justify-center">
+            <Ban className="w-8 h-8 text-rose-400" />
+          </div>
+          <h1 className="font-display text-2xl font-extrabold text-white">Account Suspended</h1>
+          <p className="text-sm text-[#9BA8BC]">
+            Your XELI TALK account has been banned by the administrator.
+          </p>
+          <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-200 text-left">
+            <span className="font-bold uppercase tracking-wider text-[10px] text-rose-300 block mb-1">
+              Reason
+            </span>
+            {myBan.reason || 'Violated community guidelines'}
+          </div>
+          <button
+            type="button"
+            onClick={() => signOut(auth)}
+            className="w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-sm font-semibold text-white transition-colors cursor-pointer"
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (navSection === 'admin' && !selectedServerId && isSiteAdmin) {
     return (
       <AdminDashboardView
-        isAuthorized={isSiteAdmin}
+        isAuthorized={true}
+        adminEmail={firebaseUser.email || OWNER_ADMIN_EMAIL}
+        adminUid={firebaseUser.uid}
         onBack={() => {
           if (window.location.hash === '#admin') {
             window.history.replaceState(null, '', window.location.pathname + window.location.search);

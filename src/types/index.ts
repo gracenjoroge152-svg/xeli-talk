@@ -193,12 +193,24 @@ export interface NotificationItem {
   createdAt?: Timestamp | null;
 }
 
+export interface BannedUserRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  reason: string;
+  bannedBy: string;
+  bannedAt?: Timestamp | null;
+}
+
 export interface AdminUserRecord extends UserProfile {
   email: string;
   compactMode?: boolean;
   notificationsEnabled?: boolean;
   soundEnabled?: boolean;
   showOnlineStatus?: boolean;
+  isBanned?: boolean;
+  banReason?: string;
+  bannedAt?: Timestamp | null;
 }
 
 export interface AdminServerSummary extends ServerData {

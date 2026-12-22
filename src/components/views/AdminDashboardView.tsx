@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
+  Ban,
   Check,
   ChevronDown,
   ChevronUp,
@@ -16,23 +17,40 @@ import {
   Search,
   Server,
   Shield,
+  ShieldCheck,
+  Trash2,
+  UserMinus,
   Users,
   X,
 } from 'lucide-react';
 import { parseFriendlyFirebaseError } from '../../firebase/errors';
-import { fetchAdminDashboardData } from '../../firebase/service';
-import type { AdminServerSummary, AdminUserRecord, PresenceStatus } from '../../types';
+import {
+  banUserAdmin,
+  deleteServerAdmin,
+  fetchAdminDashboardData,
+  kickMemberAdmin,
+  setUserPremiumAdmin,
+  unbanUserAdmin,
+} from '../../firebase/service';
+import type {
+  AdminServerSummary,
+  AdminUserRecord,
+  BannedUserRecord,
+  PresenceStatus,
+} from '../../types';
 import { Avatar } from '../common/Avatar';
 import { ServerIcon } from '../common/ServerIcon';
 import { XeliLogo } from '../common/XeliLogo';
 
 interface AdminDashboardViewProps {
   isAuthorized: boolean;
+  adminEmail: string;
+  adminUid: string;
   onBack: () => void;
 }
 
-type AdminTab = 'users' | 'servers';
-type UserFilter = 'all' | 'online' | 'offline' | 'premium';
+type AdminTab = 'users' | 'banned' | 'servers';
+type UserFilter = 'all' | 'gmail' | 'online' | 'offline' | 'banned' | 'premium';
 type ServerFilter = 'all' | 'public' | 'private';
 
 const STATUS_META: Record<PresenceStatus, { label: string; dot: string; text: string; bg: string }> = {
@@ -48,6 +66,11 @@ const ROLE_BADGE: Record<string, string> = {
   moderator: 'bg-[#0A84FF]/15 text-[#7DD3FC] border-[#0A84FF]/35',
   member: 'bg-white/[0.06] text-[#CBD5E1] border-white/10',
 };
+
+function isGmail(email: string): boolean {
+  const lower = (email || '').trim().toLowerCase();
+  return lower.endsWith('@gmail.com') || lower.endsWith('@googlemail.com');
+}
 
 function formatDate(ts?: { toDate?: () => Date } | null): string {
   if (!ts?.toDate) return '—';
@@ -79,13 +102,18 @@ function csvCell(val: unknown): string {
 
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   isAuthorized,
+  adminEmail,
+  adminUid,
   onBack,
 }) => {
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
   const [servers, setServers] = useState<AdminServerSummary[]>([]);
+  const [bannedUsers, setBannedUsers] = useState<BannedUserRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
   const [tab, setTab] = useState<AdminTab>('users');
@@ -94,7 +122,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [serverFilter, setServerFilter] = useState<ServerFilter>('all');
   const [expandedServerId, setExpandedServerId] = useState<string | null>(null);
   const [selectedUser, setSelectedUser] = useState<AdminUserRecord | null>(null);
+  const [banTarget, setBanTarget] = useState<AdminUserRecord | null>(null);
+  const [banReason, setBanReason] = useState('');
+  const [deleteServerTarget, setDeleteServerTarget] = useState<AdminServerSummary | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const showNotice = (msg: string) => {
+    setNotice(msg);
+    window.setTimeout(() => setNotice((curr) => (curr === msg ? '' : curr)), 3200);
+  };
 
   const loadData = useCallback(async (isRefresh = false) => {
     if (!isAuthorized) {
@@ -108,7 +144,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       const res = await fetchAdminDashboardData();
       setUsers(res.users);
       setServers(res.servers);
+      setBannedUsers(res.bannedUsers);
       setLastUpdated(res.fetchedAt);
+      setSelectedUser((prev) =>
+        prev ? res.users.find((u) => u.uid === prev.uid) ?? null : null
+      );
     } catch (err) {
       setError(parseFriendlyFirebaseError(err));
     } finally {
@@ -127,6 +167,89 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     window.setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1600);
   };
 
+  const handleConfirmBan = async () => {
+    if (!banTarget) return;
+    setBusyAction(`ban-${banTarget.uid}`);
+    setError('');
+    try {
+      await banUserAdmin(
+        adminEmail,
+        banTarget,
+        banReason.trim() || 'Violated community guidelines'
+      );
+      showNotice(`Banned ${banTarget.displayName} (${banTarget.email || banTarget.uid.slice(0, 8)}).`);
+      setBanTarget(null);
+      setBanReason('');
+      await loadData(true);
+    } catch (err) {
+      setError(parseFriendlyFirebaseError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUnban = async (uid: string, name: string) => {
+    setBusyAction(`unban-${uid}`);
+    setError('');
+    try {
+      await unbanUserAdmin(uid);
+      showNotice(`Unbanned ${name}.`);
+      await loadData(true);
+    } catch (err) {
+      setError(parseFriendlyFirebaseError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleTogglePremium = async (user: AdminUserRecord) => {
+    setBusyAction(`plus-${user.uid}`);
+    setError('');
+    try {
+      await setUserPremiumAdmin(user.uid, !user.isPremium);
+      showNotice(
+        !user.isPremium
+          ? `Granted Xeli Plus badge to ${user.displayName}.`
+          : `Removed Xeli Plus badge from ${user.displayName}.`
+      );
+      await loadData(true);
+    } catch (err) {
+      setError(parseFriendlyFirebaseError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleKickMember = async (serverId: string, serverName: string, memberUid: string, memberName: string) => {
+    setBusyAction(`kick-${serverId}-${memberUid}`);
+    setError('');
+    try {
+      await kickMemberAdmin(serverId, memberUid);
+      showNotice(`Removed ${memberName} from ${serverName}.`);
+      await loadData(true);
+    } catch (err) {
+      setError(parseFriendlyFirebaseError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleConfirmDeleteServer = async () => {
+    if (!deleteServerTarget) return;
+    setBusyAction(`delsrv-${deleteServerTarget.id}`);
+    setError('');
+    try {
+      await deleteServerAdmin(deleteServerTarget.id);
+      showNotice(`Deleted server "${deleteServerTarget.name}".`);
+      setDeleteServerTarget(null);
+      await loadData(true);
+    } catch (err) {
+      setError(parseFriendlyFirebaseError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   // Aggregate metrics
   const stats = useMemo(() => {
     const now = Date.now();
@@ -139,11 +262,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     const active = online + idle + dnd;
     const premium = users.filter((u) => u.isPremium).length;
     const discoverable = users.filter((u) => u.isDiscoverable).length;
+    const gmailCount = users.filter((u) => isGmail(u.email)).length;
+    const emailKnownCount = users.filter((u) => Boolean(u.email)).length;
     const publicServers = servers.filter((s) => s.isPublic).length;
     const totalChannels = servers.reduce((sum, s) => sum + s.channelCount, 0);
     const totalMemberships = servers.reduce((sum, s) => sum + s.memberCount, 0);
 
-    // Build 14-day sign-up series
     const days: { key: string; label: string; count: number }[] = [];
     for (let i = 13; i >= 0; i--) {
       const d = new Date(now - i * 24 * 60 * 60 * 1000);
@@ -170,6 +294,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       offline,
       premium,
       discoverable,
+      gmailCount,
+      otherEmailCount: Math.max(0, emailKnownCount - gmailCount),
+      bannedCount: bannedUsers.length,
       totalServers: servers.length,
       publicServers,
       totalChannels,
@@ -177,9 +304,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       days,
       maxDaily,
     };
-  }, [users, servers]);
+  }, [users, servers, bannedUsers]);
 
-  // Map user UID -> list of servers they joined
   const userServersMap = useMemo(() => {
     const map = new Map<string, { id: string; name: string; role: string }[]>();
     servers.forEach((s) => {
@@ -195,8 +321,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return users.filter((u) => {
+      if (userFilter === 'gmail' && !isGmail(u.email)) return false;
       if (userFilter === 'online' && u.status === 'offline') return false;
       if (userFilter === 'offline' && u.status !== 'offline') return false;
+      if (userFilter === 'banned' && !u.isBanned) return false;
       if (userFilter === 'premium' && !u.isPremium) return false;
       if (!q) return true;
       return (
@@ -207,6 +335,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       );
     });
   }, [users, search, userFilter]);
+
+  const filteredBanned = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return bannedUsers;
+    return bannedUsers.filter(
+      (b) =>
+        b.displayName.toLowerCase().includes(q) ||
+        b.email.toLowerCase().includes(q) ||
+        b.reason.toLowerCase().includes(q) ||
+        b.uid.toLowerCase().includes(q)
+    );
+  }, [bannedUsers, search]);
 
   const filteredServers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -224,15 +364,32 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   }, [servers, search, serverFilter]);
 
   const handleExportCSV = () => {
-    const headers = ['UID', 'Display Name', 'Handle', 'Email', 'Status', 'Xeli Plus', 'Discoverable', 'Joined Date'];
+    const headers = [
+      'UID',
+      'Display Name',
+      'Handle',
+      'Email',
+      'Provider',
+      'Status',
+      'Banned',
+      'Ban Reason',
+      'Xeli Plus',
+      'Discoverable',
+      'Servers Joined',
+      'Joined Date',
+    ];
     const rows = filteredUsers.map((u) => [
       csvCell(u.uid),
       csvCell(u.displayName),
       csvCell(u.handle),
       csvCell(u.email),
+      csvCell(u.email ? (isGmail(u.email) ? 'Gmail' : 'Other') : 'Unknown'),
       csvCell(u.status),
+      csvCell(u.isBanned ? 'Yes' : 'No'),
+      csvCell(u.banReason || ''),
       csvCell(u.isPremium ? 'Yes' : 'No'),
       csvCell(u.isDiscoverable ? 'Yes' : 'No'),
+      csvCell((userServersMap.get(u.uid) || []).map((s) => s.name).join(' | ')),
       csvCell(u.createdAt?.toDate?.()?.toISOString?.() || ''),
     ]);
     const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
@@ -248,27 +405,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   };
 
   if (!isAuthorized) {
-    return (
-      <div className="min-h-screen w-screen bg-[#05080D] text-[#F5F8FC] flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-2xl bg-[#090E16] border border-white/10 p-8 text-center shadow-2xl">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center mb-4">
-            <Shield className="w-7 h-7 text-rose-400" />
-          </div>
-          <h1 className="font-display text-xl font-bold text-white mb-2">Owner Access Required</h1>
-          <p className="text-sm text-[#9BA8BC] mb-6">
-            This analytics dashboard is restricted strictly to the verified XELI TALK owner account.
-          </p>
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0A84FF] hover:bg-[#0073E6] text-white text-sm font-semibold transition-colors cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Back to XELI TALK</span>
-          </button>
-        </div>
-      </div>
-    );
+    return null;
   }
 
   return (
@@ -302,7 +439,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </h1>
               <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-[#F5C451]/15 text-[#F5C451] border border-[#F5C451]/30">
                 <Crown className="w-3 h-3" />
-                Live
+                Private
               </span>
             </div>
             <p className="text-[11px] text-[#64748B] truncate">
@@ -335,8 +472,20 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
       </header>
 
-      {/* Main Scrollable Content */}
+      {/* Main Content */}
       <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-6">
+        {notice && (
+          <div className="p-3.5 rounded-2xl bg-emerald-500/12 border border-emerald-500/35 text-xs font-semibold text-emerald-200 flex items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              {notice}
+            </span>
+            <button type="button" onClick={() => setNotice('')} className="cursor-pointer opacity-70 hover:opacity-100">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {error && (
           <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-200 flex items-center justify-between gap-3">
             <span>{error}</span>
@@ -350,78 +499,95 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
         )}
 
-        {/* 4 KPI Stat Cards */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {/* 5 KPI Stat Cards */}
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
           <div className="rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-5 hover:border-[#00D4FF]/30 transition-colors">
             <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-semibold uppercase tracking-wider text-[#9BA8BC]">
-                Registered Users
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9BA8BC]">
+                Registered
               </span>
-              <div className="w-9 h-9 rounded-xl bg-[#0A84FF]/15 border border-[#0A84FF]/30 flex items-center justify-center">
+              <div className="w-8 h-8 rounded-xl bg-[#0A84FF]/15 border border-[#0A84FF]/30 flex items-center justify-center">
                 <Users className="w-4 h-4 text-[#00D4FF]" />
               </div>
             </div>
             <div className="font-display text-3xl font-extrabold text-white font-mono-tabular">
               {loading ? '—' : stats.totalUsers}
             </div>
-            <p className="text-xs text-[#64748B] mt-1.5">
-              <span className="text-emerald-400 font-semibold">+{stats.newLast7d}</span> joined in last 7 days
+            <p className="text-[11px] text-[#64748B] mt-1.5">
+              <span className="text-emerald-400 font-semibold">+{stats.newLast7d}</span> this week
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-5 hover:border-[#00D4FF]/30 transition-colors">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9BA8BC]">
+                Gmail Sign-Ups
+              </span>
+              <div className="w-8 h-8 rounded-xl bg-[#00D4FF]/15 border border-[#00D4FF]/30 flex items-center justify-center">
+                <Mail className="w-4 h-4 text-[#00D4FF]" />
+              </div>
+            </div>
+            <div className="font-display text-3xl font-extrabold text-white font-mono-tabular">
+              {loading ? '—' : stats.gmailCount}
+            </div>
+            <p className="text-[11px] text-[#64748B] mt-1.5">
+              {stats.otherEmailCount} other email{stats.otherEmailCount === 1 ? '' : 's'}
             </p>
           </div>
 
           <div className="rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-5 hover:border-emerald-500/30 transition-colors">
             <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-semibold uppercase tracking-wider text-[#9BA8BC]">
-                Active Right Now
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9BA8BC]">
+                Active Now
               </span>
-              <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
+              <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
                 <Activity className="w-4 h-4 text-emerald-400" />
               </div>
             </div>
             <div className="font-display text-3xl font-extrabold text-white font-mono-tabular">
               {loading ? '—' : stats.active}
             </div>
-            <p className="text-xs text-[#64748B] mt-1.5">
-              {stats.online} online · {stats.idle} idle · {stats.dnd} dnd
+            <p className="text-[11px] text-[#64748B] mt-1.5">
+              {stats.online} on · {stats.idle} idle · {stats.dnd} dnd
             </p>
           </div>
 
           <div className="rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-5 hover:border-[#0A84FF]/30 transition-colors">
             <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-semibold uppercase tracking-wider text-[#9BA8BC]">
-                Servers Created
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9BA8BC]">
+                Servers
               </span>
-              <div className="w-9 h-9 rounded-xl bg-[#00D4FF]/15 border border-[#00D4FF]/30 flex items-center justify-center">
-                <Server className="w-4 h-4 text-[#00D4FF]" />
+              <div className="w-8 h-8 rounded-xl bg-[#0A84FF]/15 border border-[#0A84FF]/30 flex items-center justify-center">
+                <Server className="w-4 h-4 text-[#7DD3FC]" />
               </div>
             </div>
             <div className="font-display text-3xl font-extrabold text-white font-mono-tabular">
               {loading ? '—' : stats.totalServers}
             </div>
-            <p className="text-xs text-[#64748B] mt-1.5">
-              {stats.publicServers} public · {stats.totalChannels} channels total
+            <p className="text-[11px] text-[#64748B] mt-1.5">
+              {stats.publicServers} public · {stats.totalChannels} ch.
             </p>
           </div>
 
-          <div className="rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-5 hover:border-[#F5C451]/35 transition-colors">
+          <div className="rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-5 hover:border-rose-500/35 transition-colors">
             <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-semibold uppercase tracking-wider text-[#9BA8BC]">
-                Xeli Plus Members
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9BA8BC]">
+                Banned
               </span>
-              <div className="w-9 h-9 rounded-xl bg-[#F5C451]/15 border border-[#F5C451]/30 flex items-center justify-center">
-                <Crown className="w-4 h-4 text-[#F5C451]" />
+              <div className="w-8 h-8 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center">
+                <Ban className="w-4 h-4 text-rose-400" />
               </div>
             </div>
             <div className="font-display text-3xl font-extrabold text-white font-mono-tabular">
-              {loading ? '—' : stats.premium}
+              {loading ? '—' : stats.bannedCount}
             </div>
-            <p className="text-xs text-[#64748B] mt-1.5">
-              {stats.totalMemberships} total server seats filled
+            <p className="text-[11px] text-[#64748B] mt-1.5">
+              <span className="text-[#F5C451] font-semibold">{stats.premium}</span> Xeli Plus users
             </p>
           </div>
         </section>
 
-        {/* Analytics Chart + Presence Breakdown */}
+        {/* Chart + Breakdown */}
         <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div className="lg:col-span-2 rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-5">
             <div className="flex items-center justify-between mb-5">
@@ -468,32 +634,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           <div className="rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-5 flex flex-col justify-between">
             <div>
               <h2 className="font-display text-base font-bold text-white mb-1">User Breakdown</h2>
-              <p className="text-xs text-[#64748B] mb-5">Live presence & visibility across all accounts</p>
+              <p className="text-xs text-[#64748B] mb-5">Presence & account overview</p>
 
-              {/* Stacked bar */}
               <div className="h-3 w-full rounded-full overflow-hidden bg-white/[0.06] flex mb-5">
                 {stats.totalUsers > 0 && (
                   <>
-                    <div
-                      className="bg-emerald-400 h-full transition-all"
-                      style={{ width: `${(stats.online / stats.totalUsers) * 100}%` }}
-                      title={`Online: ${stats.online}`}
-                    />
-                    <div
-                      className="bg-amber-400 h-full transition-all"
-                      style={{ width: `${(stats.idle / stats.totalUsers) * 100}%` }}
-                      title={`Idle: ${stats.idle}`}
-                    />
-                    <div
-                      className="bg-rose-400 h-full transition-all"
-                      style={{ width: `${(stats.dnd / stats.totalUsers) * 100}%` }}
-                      title={`DND: ${stats.dnd}`}
-                    />
-                    <div
-                      className="bg-slate-600 h-full transition-all"
-                      style={{ width: `${(stats.offline / stats.totalUsers) * 100}%` }}
-                      title={`Offline: ${stats.offline}`}
-                    />
+                    <div className="bg-emerald-400 h-full" style={{ width: `${(stats.online / stats.totalUsers) * 100}%` }} />
+                    <div className="bg-amber-400 h-full" style={{ width: `${(stats.idle / stats.totalUsers) * 100}%` }} />
+                    <div className="bg-rose-400 h-full" style={{ width: `${(stats.dnd / stats.totalUsers) * 100}%` }} />
+                    <div className="bg-slate-600 h-full" style={{ width: `${(stats.offline / stats.totalUsers) * 100}%` }} />
                   </>
                 )}
               </div>
@@ -518,30 +667,35 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </div>
             </div>
 
-            <div className="pt-4 mt-4 border-t border-white/[0.07] flex items-center justify-between text-xs">
-              <span className="text-[#9BA8BC]">Discoverable Profiles</span>
-              <span className="font-mono-tabular font-semibold text-[#00D4FF]">
-                {stats.discoverable} / {stats.totalUsers}
-              </span>
+            <div className="pt-4 mt-4 border-t border-white/[0.07] space-y-1.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-[#9BA8BC]">Discoverable Profiles</span>
+                <span className="font-mono-tabular font-semibold text-[#00D4FF]">
+                  {stats.discoverable} / {stats.totalUsers}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[#9BA8BC]">Total Server Seats</span>
+                <span className="font-mono-tabular font-semibold text-white">
+                  {stats.totalMemberships}
+                </span>
+              </div>
             </div>
           </div>
         </section>
 
-        {/* Directory Section */}
+        {/* Directory & Moderation Section */}
         <section className="rounded-2xl bg-[#090E16]/95 border border-white/[0.08] overflow-hidden">
-          {/* Toolbar */}
-          <div className="p-4 sm:p-5 border-b border-white/[0.07] flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="inline-flex p-1 rounded-xl bg-[#05080D] border border-white/[0.07] self-start">
+          <div className="p-4 sm:p-5 border-b border-white/[0.07] flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+            <div className="inline-flex p-1 rounded-xl bg-[#05080D] border border-white/[0.07] self-start overflow-x-auto max-w-full">
               <button
                 type="button"
                 onClick={() => {
                   setTab('users');
                   setSearch('');
                 }}
-                className={`px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer ${
-                  tab === 'users'
-                    ? 'bg-[#111A27] text-white shadow-sm'
-                    : 'text-[#9BA8BC] hover:text-white'
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+                  tab === 'users' ? 'bg-[#111A27] text-white shadow-sm' : 'text-[#9BA8BC] hover:text-white'
                 }`}
               >
                 <Users className="w-3.5 h-3.5 text-[#00D4FF]" />
@@ -550,13 +704,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setTab('banned');
+                  setSearch('');
+                }}
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+                  tab === 'banned' ? 'bg-rose-500/20 text-rose-200 shadow-sm' : 'text-[#9BA8BC] hover:text-white'
+                }`}
+              >
+                <Ban className="w-3.5 h-3.5 text-rose-400" />
+                <span>Banned ({bannedUsers.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   setTab('servers');
                   setSearch('');
                 }}
-                className={`px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer ${
-                  tab === 'servers'
-                    ? 'bg-[#111A27] text-white shadow-sm'
-                    : 'text-[#9BA8BC] hover:text-white'
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+                  tab === 'servers' ? 'bg-[#111A27] text-white shadow-sm' : 'text-[#9BA8BC] hover:text-white'
                 }`}
               >
                 <Server className="w-3.5 h-3.5 text-[#00D4FF]" />
@@ -571,29 +736,37 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder={tab === 'users' ? 'Search name, email, handle...' : 'Search server, code, owner...'}
+                  placeholder={
+                    tab === 'servers'
+                      ? 'Search server, code, owner...'
+                      : 'Search name, Gmail, handle, UID...'
+                  }
                   className="w-full sm:w-64 pl-9 pr-3 py-2 rounded-xl bg-[#05080D] border border-white/10 focus:border-[#00D4FF]/60 focus:outline-none text-xs text-white placeholder:text-[#64748B]"
                 />
               </div>
 
-              {tab === 'users' ? (
+              {tab === 'users' && (
                 <div className="flex items-center gap-1 overflow-x-auto">
-                  {(['all', 'online', 'offline', 'premium'] as UserFilter[]).map((f) => (
+                  {(['all', 'gmail', 'online', 'offline', 'banned', 'premium'] as UserFilter[]).map((f) => (
                     <button
                       key={f}
                       type="button"
                       onClick={() => setUserFilter(f)}
-                      className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold capitalize border transition-colors whitespace-nowrap cursor-pointer ${
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold capitalize border transition-colors whitespace-nowrap cursor-pointer ${
                         userFilter === f
-                          ? 'bg-[#0A84FF]/20 border-[#00D4FF]/40 text-white'
+                          ? f === 'banned'
+                            ? 'bg-rose-500/20 border-rose-500/40 text-rose-200'
+                            : 'bg-[#0A84FF]/20 border-[#00D4FF]/40 text-white'
                           : 'bg-transparent border-white/[0.08] text-[#9BA8BC] hover:text-white'
                       }`}
                     >
-                      {f === 'premium' ? 'Plus' : f}
+                      {f === 'premium' ? 'Plus' : f === 'gmail' ? 'Gmail' : f}
                     </button>
                   ))}
                 </div>
-              ) : (
+              )}
+
+              {tab === 'servers' && (
                 <div className="flex items-center gap-1">
                   {(['all', 'public', 'private'] as ServerFilter[]).map((f) => (
                     <button
@@ -624,26 +797,28 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-white/[0.07] text-[11px] font-semibold uppercase tracking-wider text-[#64748B] bg-[#060A11]">
-                      <th className="py-3 px-5">User</th>
-                      <th className="py-3 px-4">Email</th>
+                      <th className="py-3 px-5">User &amp; Gmail</th>
                       <th className="py-3 px-4">Status</th>
                       <th className="py-3 px-4">Servers</th>
                       <th className="py-3 px-4">Joined</th>
-                      <th className="py-3 px-5 text-right">UID</th>
+                      <th className="py-3 px-5 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/[0.05]">
                     {filteredUsers.map((u) => {
                       const st = STATUS_META[u.status] || STATUS_META.offline;
                       const srvList = userServersMap.get(u.uid) || [];
+                      const isSelf = u.uid === adminUid;
                       return (
                         <tr
                           key={u.uid}
                           onClick={() => setSelectedUser(u)}
-                          className="hover:bg-white/[0.03] transition-colors cursor-pointer"
+                          className={`transition-colors cursor-pointer ${
+                            u.isBanned ? 'bg-rose-950/20 hover:bg-rose-950/30' : 'hover:bg-white/[0.03]'
+                          }`}
                         >
                           <td className="py-3.5 px-5">
-                            <div className="flex items-center gap-3 min-w-[200px]">
+                            <div className="flex items-center gap-3 min-w-[240px]">
                               <Avatar
                                 name={u.displayName}
                                 preset={u.avatarPreset}
@@ -654,27 +829,38 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 isPremium={u.isPremium}
                               />
                               <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
                                   <span className="text-sm font-semibold text-white truncate">
                                     {u.displayName}
                                   </span>
+                                  <span className="text-[11px] text-[#64748B] font-mono-tabular">
+                                    #{u.tag}
+                                  </span>
                                   {u.isPremium && <Crown className="w-3.5 h-3.5 text-[#F5C451] shrink-0" />}
+                                  {isSelf && (
+                                    <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#F5C451]/15 text-[#F5C451] border border-[#F5C451]/30">
+                                      You
+                                    </span>
+                                  )}
+                                  {u.isBanned && (
+                                    <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                                      Banned
+                                    </span>
+                                  )}
                                 </div>
-                                <div className="text-[11px] text-[#64748B] font-mono-tabular truncate">
-                                  {u.handle}
+                                <div className="flex items-center gap-1.5 mt-0.5">
+                                  <Mail className="w-3 h-3 text-[#00D4FF] shrink-0" />
+                                  <span className="text-xs text-[#CBD5E1] truncate">
+                                    {u.email || 'No email recorded'}
+                                  </span>
+                                  {isGmail(u.email) && (
+                                    <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded bg-[#0A84FF]/15 text-[#7DD3FC] border border-[#0A84FF]/30 shrink-0">
+                                      Gmail
+                                    </span>
+                                  )}
                                 </div>
                               </div>
                             </div>
-                          </td>
-                          <td className="py-3.5 px-4 text-xs text-[#CBD5E1] whitespace-nowrap">
-                            {u.email ? (
-                              <span className="inline-flex items-center gap-1.5">
-                                <Mail className="w-3.5 h-3.5 text-[#64748B]" />
-                                {u.email}
-                              </span>
-                            ) : (
-                              <span className="text-[#64748B]">—</span>
-                            )}
                           </td>
                           <td className="py-3.5 px-4 whitespace-nowrap">
                             <span
@@ -694,24 +880,95 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             className="py-3.5 px-5 text-right whitespace-nowrap"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <button
-                              type="button"
-                              onClick={() => copyText(u.uid, `uid-${u.uid}`)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.04] hover:bg-white/10 border border-white/[0.08] text-[10px] font-mono-tabular text-[#9BA8BC] hover:text-white cursor-pointer"
-                            >
-                              {copiedId === `uid-${u.uid}` ? (
-                                <Check className="w-3 h-3 text-emerald-400" />
-                              ) : (
-                                <Copy className="w-3 h-3" />
+                            <div className="inline-flex items-center gap-1.5">
+                              {u.email && (
+                                <button
+                                  type="button"
+                                  onClick={() => copyText(u.email, `mail-${u.uid}`)}
+                                  className="px-2 py-1 rounded-lg bg-white/[0.04] hover:bg-white/10 border border-white/[0.08] text-[10px] font-semibold text-[#9BA8BC] hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                                  title="Copy email"
+                                >
+                                  {copiedId === `mail-${u.uid}` ? (
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                  <span>Email</span>
+                                </button>
                               )}
-                              <span>{u.uid.slice(0, 8)}</span>
-                            </button>
+
+                              {!isSelf && (
+                                u.isBanned ? (
+                                  <button
+                                    type="button"
+                                    disabled={busyAction === `unban-${u.uid}`}
+                                    onClick={() => handleUnban(u.uid, u.displayName)}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[11px] font-semibold text-emerald-300 inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <ShieldCheck className="w-3.5 h-3.5" />
+                                    <span>Unban</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setBanTarget(u);
+                                      setBanReason('');
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-[11px] font-semibold text-rose-300 inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Ban className="w-3.5 h-3.5" />
+                                    <span>Ban</span>
+                                  </button>
+                                )
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
                     })}
                   </tbody>
                 </table>
+              </div>
+            )
+          ) : tab === 'banned' ? (
+            filteredBanned.length === 0 ? (
+              <div className="p-12 text-center space-y-2">
+                <ShieldCheck className="w-8 h-8 text-emerald-400 mx-auto opacity-80" />
+                <p className="text-sm font-semibold text-white">No banned accounts</p>
+                <p className="text-xs text-[#64748B]">Anyone you ban from the Users tab will appear here.</p>
+              </div>
+            ) : (
+              <div className="divide-y divide-white/[0.06]">
+                {filteredBanned.map((b) => (
+                  <div
+                    key={b.uid}
+                    className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-white/[0.02]"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Ban className="w-4 h-4 text-rose-400 shrink-0" />
+                        <span className="text-sm font-bold text-white">{b.displayName}</span>
+                        {b.email && (
+                          <span className="text-xs text-[#00D4FF] font-mono-tabular">{b.email}</span>
+                        )}
+                      </div>
+                      <p className="text-xs text-rose-200/90 mt-1">Reason: {b.reason}</p>
+                      <p className="text-[11px] text-[#64748B] mt-1">
+                        Banned {formatDateTime(b.bannedAt)} · UID: {b.uid}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busyAction === `unban-${b.uid}`}
+                      onClick={() => handleUnban(b.uid, b.displayName)}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-semibold text-emerald-300 inline-flex items-center gap-1.5 disabled:opacity-50 shrink-0 cursor-pointer"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>Unban Account</span>
+                    </button>
+                  </div>
+                ))}
               </div>
             )
           ) : filteredServers.length === 0 ? (
@@ -758,7 +1015,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <div className="px-3 py-1.5 rounded-xl bg-[#05080D] border border-white/[0.08] text-xs font-mono-tabular text-white inline-flex items-center gap-1.5">
                           <Users className="w-3.5 h-3.5 text-[#00D4FF]" />
                           <span>{srv.memberCount}</span>
@@ -788,6 +1045,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <span>Members</span>
                           {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteServerTarget(srv)}
+                          className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 cursor-pointer"
+                          title="Delete server"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
                     </div>
 
@@ -796,7 +1061,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         {srv.members.map((m) => (
                           <div
                             key={m.uid}
-                            className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#05080D] border border-white/[0.07]"
+                            className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#05080D] border border-white/[0.07]"
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
                               <Avatar
@@ -813,13 +1078,26 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                 <div className="text-[10px] text-[#64748B] font-mono-tabular">#{m.tag}</div>
                               </div>
                             </div>
-                            <span
-                              className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold capitalize shrink-0 ${
-                                ROLE_BADGE[m.role] || ROLE_BADGE.member
-                              }`}
-                            >
-                              {m.role}
-                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span
+                                className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold capitalize ${
+                                  ROLE_BADGE[m.role] || ROLE_BADGE.member
+                                }`}
+                              >
+                                {m.role}
+                              </span>
+                              {m.role !== 'owner' && (
+                                <button
+                                  type="button"
+                                  disabled={busyAction === `kick-${srv.id}-${m.uid}`}
+                                  onClick={() => handleKickMember(srv.id, srv.name, m.uid, m.displayName)}
+                                  className="p-1 rounded-md bg-rose-500/10 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 disabled:opacity-50 cursor-pointer"
+                                  title={`Kick ${m.displayName} from ${srv.name}`}
+                                >
+                                  <UserMinus className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -854,16 +1132,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   isPremium={selectedUser.isPremium}
                 />
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="font-display text-lg font-bold text-white truncate">
                       {selectedUser.displayName}
                     </h3>
                     {selectedUser.isPremium && <Crown className="w-4 h-4 text-[#F5C451] shrink-0" />}
+                    {selectedUser.isBanned && (
+                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                        Banned
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs font-mono-tabular text-[#00D4FF]">{selectedUser.handle}</p>
-                  {selectedUser.customStatus && (
-                    <p className="text-xs text-[#9BA8BC] mt-1 truncate">{selectedUser.customStatus}</p>
-                  )}
+                  <p className="text-xs text-[#CBD5E1] mt-1 break-all">{selectedUser.email || 'No email recorded'}</p>
                 </div>
               </div>
               <button
@@ -877,10 +1158,22 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </div>
 
             <div className="p-5 space-y-4 text-xs">
+              {selectedUser.isBanned && (
+                <div className="p-3 rounded-xl bg-rose-500/12 border border-rose-500/35 text-rose-200">
+                  <span className="font-bold block mb-0.5">Account Banned</span>
+                  <span>Reason: {selectedUser.banReason || 'Violated community guidelines'}</span>
+                  <span className="block text-[10px] text-rose-300/80 mt-1">
+                    {formatDateTime(selectedUser.bannedAt)}
+                  </span>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="p-3 rounded-xl bg-[#05080D] border border-white/[0.07]">
-                  <span className="text-[10px] uppercase tracking-wider text-[#64748B] block mb-1">Email</span>
-                  <span className="text-white font-medium break-all">{selectedUser.email || 'Not stored'}</span>
+                  <span className="text-[10px] uppercase tracking-wider text-[#64748B] block mb-1">Email Provider</span>
+                  <span className="text-white font-semibold">
+                    {selectedUser.email ? (isGmail(selectedUser.email) ? 'Gmail (Google)' : 'Other Email') : 'Unknown'}
+                  </span>
                 </div>
                 <div className="p-3 rounded-xl bg-[#05080D] border border-white/[0.07]">
                   <span className="text-[10px] uppercase tracking-wider text-[#64748B] block mb-1">Account UID</span>
@@ -938,6 +1231,157 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Owner Power Actions */}
+              <div className="pt-3 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2.5">
+                <button
+                  type="button"
+                  disabled={busyAction === `plus-${selectedUser.uid}`}
+                  onClick={() => handleTogglePremium(selectedUser)}
+                  className="px-3.5 py-2 rounded-xl bg-[#F5C451]/15 hover:bg-[#F5C451]/25 border border-[#F5C451]/35 text-[#F5C451] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                >
+                  <Crown className="w-3.5 h-3.5" />
+                  <span>{selectedUser.isPremium ? 'Remove Xeli Plus' : 'Grant Xeli Plus'}</span>
+                </button>
+
+                {selectedUser.uid !== adminUid && (
+                  selectedUser.isBanned ? (
+                    <button
+                      type="button"
+                      disabled={busyAction === `unban-${selectedUser.uid}`}
+                      onClick={() => handleUnban(selectedUser.uid, selectedUser.displayName)}
+                      className="px-4 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>Unban Account</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBanTarget(selectedUser);
+                        setBanReason('');
+                      }}
+                      className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Ban className="w-4 h-4" />
+                      <span>Ban Account</span>
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Ban Confirmation Modal */}
+      {banTarget && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setBanTarget(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#090E16] border border-rose-500/35 p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center shrink-0">
+                <Ban className="w-5 h-5 text-rose-400" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="font-display text-base font-bold text-white">
+                  Ban {banTarget.displayName}?
+                </h3>
+                <p className="text-xs text-[#9BA8BC] mt-0.5 break-all">
+                  {banTarget.email || banTarget.uid}
+                </p>
+              </div>
+            </div>
+
+            <p className="text-xs text-[#CBD5E1] leading-relaxed">
+              They will be immediately locked out of XELI TALK and blocked by Firebase rules from sending messages, DMs, friend requests, or creating servers until you unban them.
+            </p>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-[#9BA8BC] mb-1.5">
+                Reason (shown to the user)
+              </label>
+              <textarea
+                value={banReason}
+                onChange={(e) => setBanReason(e.target.value)}
+                rows={3}
+                maxLength={280}
+                placeholder="e.g. Spamming or violating community rules"
+                className="w-full px-3 py-2 rounded-xl bg-[#05080D] border border-white/10 focus:border-rose-400/60 focus:outline-none text-xs text-white placeholder:text-[#64748B] resize-none"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setBanTarget(null)}
+                className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/10 text-xs font-semibold text-[#CBD5E1] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyAction === `ban-${banTarget.uid}`}
+                onClick={handleConfirmBan}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                <Ban className="w-3.5 h-3.5" />
+                <span>{busyAction === `ban-${banTarget.uid}` ? 'Banning...' : 'Confirm Ban'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Server Confirmation Modal */}
+      {deleteServerTarget && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setDeleteServerTarget(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#090E16] border border-rose-500/35 p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center shrink-0">
+                <Shield className="w-5 h-5 text-rose-400" />
+              </div>
+              <div>
+                <h3 className="font-display text-base font-bold text-white">
+                  Delete &ldquo;{deleteServerTarget.name}&rdquo;?
+                </h3>
+                <p className="text-xs text-[#9BA8BC]">
+                  {deleteServerTarget.memberCount} members · {deleteServerTarget.channelCount} channels
+                </p>
+              </div>
+            </div>
+            <p className="text-xs text-[#CBD5E1]">
+              This permanently removes the server record from XELI TALK.
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteServerTarget(null)}
+                className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/10 text-xs font-semibold text-[#CBD5E1] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyAction === `delsrv-${deleteServerTarget.id}`}
+                onClick={handleConfirmDeleteServer}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete Server</span>
+              </button>
             </div>
           </div>
         </div>
