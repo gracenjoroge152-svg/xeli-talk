@@ -408,8 +408,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     return null;
   }
 
+  const jumpToTab = (nextTab: AdminTab, filter?: UserFilter) => {
+    setTab(nextTab);
+    setSearch('');
+    if (nextTab === 'users' && filter) setUserFilter(filter);
+    window.setTimeout(() => {
+      document.getElementById('admin-directory')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 40);
+  };
+
   return (
-    <div className="min-h-screen w-screen bg-[#05080D] text-[#F5F8FC] flex flex-col overflow-x-hidden">
+    <div className="fixed inset-0 bg-[#05080D] text-[#F5F8FC] overflow-y-auto overflow-x-hidden xeli-scroll">
       {/* Subtle top electric ambient wash */}
       <div
         aria-hidden="true"
@@ -473,7 +482,47 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       </header>
 
       {/* Main Content */}
-      <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-6">
+      <main className="relative z-10 w-full max-w-7xl mx-auto px-4 sm:px-8 py-5 sm:py-7 pb-20 space-y-5">
+        {/* Top quick-jump bar so Users / Ban / Servers are always 1 click away */}
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          <button
+            type="button"
+            onClick={() => jumpToTab('users', 'all')}
+            className={`px-4 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors ${
+              tab === 'users'
+                ? 'bg-[#0A84FF]/20 border-[#00D4FF]/45 text-white'
+                : 'bg-[#090E16] border-white/[0.08] text-[#9BA8BC] hover:text-white'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5 text-[#00D4FF]" />
+            <span>Users ({users.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => jumpToTab('banned')}
+            className={`px-4 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors ${
+              tab === 'banned'
+                ? 'bg-rose-500/20 border-rose-500/45 text-rose-200'
+                : 'bg-[#090E16] border-white/[0.08] text-[#9BA8BC] hover:text-white'
+            }`}
+          >
+            <Ban className="w-3.5 h-3.5 text-rose-400" />
+            <span>Banned ({bannedUsers.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => jumpToTab('servers')}
+            className={`px-4 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors ${
+              tab === 'servers'
+                ? 'bg-[#0A84FF]/20 border-[#00D4FF]/45 text-white'
+                : 'bg-[#090E16] border-white/[0.08] text-[#9BA8BC] hover:text-white'
+            }`}
+          >
+            <Server className="w-3.5 h-3.5 text-[#00D4FF]" />
+            <span>Servers ({servers.length})</span>
+          </button>
+        </div>
+
         {notice && (
           <div className="p-3.5 rounded-2xl bg-emerald-500/12 border border-emerald-500/35 text-xs font-semibold text-emerald-200 flex items-center justify-between gap-3">
             <span className="inline-flex items-center gap-2">
@@ -500,8 +549,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         )}
 
         {/* 5 KPI Stat Cards */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
-          <div className="rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-5 hover:border-[#00D4FF]/30 transition-colors">
+        <section className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4">
+          <button
+            type="button"
+            onClick={() => jumpToTab('users', 'all')}
+            className="text-left rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-4 sm:p-5 hover:border-[#00D4FF]/40 transition-colors cursor-pointer"
+          >
             <div className="flex items-center justify-between mb-3">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9BA8BC]">
                 Registered
@@ -516,9 +569,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <p className="text-[11px] text-[#64748B] mt-1.5">
               <span className="text-emerald-400 font-semibold">+{stats.newLast7d}</span> this week
             </p>
-          </div>
+          </button>
 
-          <div className="rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-5 hover:border-[#00D4FF]/30 transition-colors">
+          <button
+            type="button"
+            onClick={() => jumpToTab('users', 'gmail')}
+            className="text-left rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-4 sm:p-5 hover:border-[#00D4FF]/40 transition-colors cursor-pointer"
+          >
             <div className="flex items-center justify-between mb-3">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9BA8BC]">
                 Gmail Sign-Ups
@@ -533,9 +590,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <p className="text-[11px] text-[#64748B] mt-1.5">
               {stats.otherEmailCount} other email{stats.otherEmailCount === 1 ? '' : 's'}
             </p>
-          </div>
+          </button>
 
-          <div className="rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-5 hover:border-emerald-500/30 transition-colors">
+          <button
+            type="button"
+            onClick={() => jumpToTab('users', 'online')}
+            className="text-left rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-4 sm:p-5 hover:border-emerald-500/40 transition-colors cursor-pointer"
+          >
             <div className="flex items-center justify-between mb-3">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9BA8BC]">
                 Active Now
@@ -550,9 +611,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <p className="text-[11px] text-[#64748B] mt-1.5">
               {stats.online} on · {stats.idle} idle · {stats.dnd} dnd
             </p>
-          </div>
+          </button>
 
-          <div className="rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-5 hover:border-[#0A84FF]/30 transition-colors">
+          <button
+            type="button"
+            onClick={() => jumpToTab('servers')}
+            className="text-left rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-4 sm:p-5 hover:border-[#0A84FF]/40 transition-colors cursor-pointer"
+          >
             <div className="flex items-center justify-between mb-3">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9BA8BC]">
                 Servers
@@ -567,9 +632,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <p className="text-[11px] text-[#64748B] mt-1.5">
               {stats.publicServers} public · {stats.totalChannels} ch.
             </p>
-          </div>
+          </button>
 
-          <div className="rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-5 hover:border-rose-500/35 transition-colors">
+          <button
+            type="button"
+            onClick={() => jumpToTab('banned')}
+            className="text-left col-span-2 lg:col-span-1 rounded-2xl bg-[#090E16]/95 border border-white/[0.08] p-4 sm:p-5 hover:border-rose-500/40 transition-colors cursor-pointer"
+          >
             <div className="flex items-center justify-between mb-3">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9BA8BC]">
                 Banned
@@ -584,7 +653,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <p className="text-[11px] text-[#64748B] mt-1.5">
               <span className="text-[#F5C451] font-semibold">{stats.premium}</span> Xeli Plus users
             </p>
-          </div>
+          </button>
         </section>
 
         {/* Chart + Breakdown */}
@@ -685,7 +754,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </section>
 
         {/* Directory & Moderation Section */}
-        <section className="rounded-2xl bg-[#090E16]/95 border border-white/[0.08] overflow-hidden">
+        <section id="admin-directory" className="scroll-mt-20 rounded-2xl bg-[#090E16]/95 border border-white/[0.08] overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-white/[0.07] flex flex-col xl:flex-row xl:items-center justify-between gap-4">
             <div className="inline-flex p-1 rounded-xl bg-[#05080D] border border-white/[0.07] self-start overflow-x-auto max-w-full">
               <button
