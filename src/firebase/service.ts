@@ -20,6 +20,8 @@ import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { db, storage } from './config';
 import { handleFirestoreError, OperationType } from './errors';
 import type {
+  AdminServerSummary,
+  AdminUserRecord,
   Channel,
   ChannelType,
   DirectMessageThread,
@@ -1084,3 +1086,67 @@ export async function deleteVoiceSignal(serverId: string, signalId: string): Pro
     // Ignore stale cleanup failures
   }
 }
+
+// ---------- Owner Admin Dashboard ----------
+
+export async function fetchAdminDashboardData(): Promise<{
+  users: AdminUserRecord[];
+  servers: AdminServerSummary[];
+  fetchedAt: Date;
+}> {
+  const [usersSnap, privateSnap, serversSnap] = await Promise.all([
+    getDocs(query(collection(db, 'users'), limit(250))),
+    getDocs(query(collection(db, 'usersPrivate'), limit(250))),
+    getDocs(query(collection(db, 'servers'), limit(100))),
+  ]);
+
+  const privateByUid = new Map<string, UserPrivate>();
+  privateSnap.docs.forEach((d) => {
+    privateByUid.set(d.id, d.data() as UserPrivate);
+  });
+
+  const userNameByUid = new Map<string, string>();
+  const users: AdminUserRecord[] = usersSnap.docs
+    .map((d) => {
+      const profile = d.data() as UserProfile;
+      const priv = privateByUid.get(d.id);
+      userNameByUid.set(profile.uid, profile.displayName);
+      return {
+        ...profile,
+        email: priv?.email || '',
+        compactMode: priv?.compactMode,
+        notificationsEnabled: priv?.notificationsEnabled,
+        soundEnabled: priv?.soundEnabled,
+        showOnlineStatus: priv?.showOnlineStatus,
+      };
+    })
+    .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+
+  const servers: AdminServerSummary[] = await Promise.all(
+    serversSnap.docs.map(async (srvDoc) => {
+      const srv = { id: srvDoc.id, ...(srvDoc.data() as Omit<ServerData, 'id'>) };
+      const [membersSnap, channelsSnap] = await Promise.all([
+        getDocs(query(collection(db, 'servers', srvDoc.id, 'members'), limit(100))),
+        getDocs(query(collection(db, 'servers', srvDoc.id, 'channels'), limit(100))),
+      ]);
+      const members = membersSnap.docs
+        .map((m) => m.data() as ServerMember)
+        .sort((a, b) => {
+          const rank = { owner: 0, admin: 1, moderator: 2, member: 3 };
+          return (rank[a.role] ?? 4) - (rank[b.role] ?? 4);
+        });
+      return {
+        ...srv,
+        memberCount: members.length,
+        channelCount: channelsSnap.size,
+        members,
+        ownerName: userNameByUid.get(srv.ownerId) || members.find((m) => m.role === 'owner')?.displayName || 'Unknown',
+      };
+    })
+  );
+
+  servers.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+
+  return { users, servers, fetchedAt: new Date() };
+}
+

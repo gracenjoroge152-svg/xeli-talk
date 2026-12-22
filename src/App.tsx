@@ -21,6 +21,7 @@ import {
   Plus,
   Search,
   Settings,
+  Shield,
   Trash2,
   Users,
   Volume2,
@@ -68,21 +69,22 @@ import {
   updateUserProfile,
   uploadChatAttachment,
 } from './firebase/service';
-import type {
-  ActiveNavSection,
-  Channel,
-  ChannelType,
-  DirectMessageThread,
-  Friendship,
-  MemberRole,
-  Message,
-  NotificationItem,
-  ServerData,
-  ServerMember,
-  ServerMembershipIndex,
-  ServerRole,
-  UserPrivate,
-  UserProfile,
+import {
+  OWNER_ADMIN_EMAIL,
+  type ActiveNavSection,
+  type Channel,
+  type ChannelType,
+  type DirectMessageThread,
+  type Friendship,
+  type MemberRole,
+  type Message,
+  type NotificationItem,
+  type ServerData,
+  type ServerMember,
+  type ServerMembershipIndex,
+  type ServerRole,
+  type UserPrivate,
+  type UserProfile,
 } from './types';
 import { AuthScreen } from './components/auth/AuthScreen';
 import { MessagePane } from './components/chat/MessagePane';
@@ -101,6 +103,7 @@ import {
   ServerSettingsModal,
 } from './components/modals/ServerModals';
 import { UserSettingsModal } from './components/modals/UserSettingsModal';
+import { AdminDashboardView } from './components/views/AdminDashboardView';
 import { DiscoverServersView } from './components/views/DiscoverServersView';
 import { FriendsView } from './components/views/FriendsView';
 import { XeliPlusView } from './components/views/XeliPlusView';
@@ -115,10 +118,24 @@ function XeliTalkShell() {
   const [bootError, setBootError] = useState('');
 
   // Navigation state
-  const [navSection, setNavSection] = useState<ActiveNavSection>('home');
+  const [navSection, setNavSection] = useState<ActiveNavSection>(() =>
+    window.location.hash === '#admin' ? 'admin' : 'home'
+  );
   const [selectedServerId, setSelectedServerId] = useState<string | null>(null);
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
   const [selectedDmId, setSelectedDmId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onHash = () => {
+      if (window.location.hash === '#admin') {
+        setSelectedServerId(null);
+        setSelectedDmId(null);
+        setNavSection('admin');
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   // Realtime collections
   const [joinedServers, setJoinedServers] = useState<ServerMembershipIndex[]>([]);
@@ -485,6 +502,24 @@ function XeliTalkShell() {
     return <AuthScreen />;
   }
 
+  const isSiteAdmin =
+    Boolean(firebaseUser.emailVerified) &&
+    firebaseUser.email?.toLowerCase() === OWNER_ADMIN_EMAIL.toLowerCase();
+
+  if (navSection === 'admin' && !selectedServerId) {
+    return (
+      <AdminDashboardView
+        isAuthorized={isSiteAdmin}
+        onBack={() => {
+          if (window.location.hash === '#admin') {
+            window.history.replaceState(null, '', window.location.pathname + window.location.search);
+          }
+          setNavSection('home');
+        }}
+      />
+    );
+  }
+
   const isInServerView = Boolean(selectedServerId && activeServer);
   const isInVoiceChannel = isInServerView && activeChannel?.type === 'voice';
 
@@ -623,6 +658,24 @@ function XeliTalkShell() {
                 </button>
               );
             })}
+
+            {isSiteAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedServerId(null);
+                  setSelectedDmId(null);
+                  setNavSection('admin');
+                  setMobileSidebarOpen(false);
+                  window.location.hash = 'admin';
+                }}
+                title="Owner Console — View registered users & server stats"
+                className="relative w-14 py-2 rounded-2xl flex flex-col items-center justify-center gap-1 text-[10px] font-semibold bg-[#F5C451]/10 hover:bg-[#F5C451]/20 border border-[#F5C451]/35 text-[#F5C451] transition-all cursor-pointer"
+              >
+                <Shield className="w-5 h-5" />
+                <span>Admin</span>
+              </button>
+            )}
 
             <div className="w-8 h-px bg-white/10 my-1" />
 

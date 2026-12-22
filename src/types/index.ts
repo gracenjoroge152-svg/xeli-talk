@@ -12,7 +12,9 @@ export type NotificationType =
   | 'server_invite'
   | 'system';
 
-export type ActiveNavSection = 'home' | 'friends' | 'discover' | 'premium';
+export type ActiveNavSection = 'home' | 'friends' | 'discover' | 'premium' | 'admin';
+
+export const OWNER_ADMIN_EMAIL = 'gracenjoroge152@gmail.com';
 
 export interface UserProfile {
   uid: string;
@@ -190,3 +192,19 @@ export interface NotificationItem {
   linkDmId: string;
   createdAt?: Timestamp | null;
 }
+
+export interface AdminUserRecord extends UserProfile {
+  email: string;
+  compactMode?: boolean;
+  notificationsEnabled?: boolean;
+  soundEnabled?: boolean;
+  showOnlineStatus?: boolean;
+}
+
+export interface AdminServerSummary extends ServerData {
+  memberCount: number;
+  channelCount: number;
+  members: ServerMember[];
+  ownerName: string;
+}
+
