@@ -167,9 +167,11 @@ export function useActiveSpeakers(
       }
     };
     window.addEventListener('pointerdown', resume, { passive: true });
+    window.addEventListener('touchstart', resume, { passive: true });
     window.addEventListener('keydown', resume, { passive: true });
     return () => {
       window.removeEventListener('pointerdown', resume);
+      window.removeEventListener('touchstart', resume);
       window.removeEventListener('keydown', resume);
     };
   }, []);
@@ -193,20 +195,24 @@ export function useActiveSpeakers(
           let nextSpeaking = false;
 
           if (trackUsable) {
-            entry.analyser.getByteTimeDomainData(entry.data);
-            let sum = 0;
-            for (let i = 0; i < entry.data.length; i++) {
-              const normalized = (entry.data[i] - 128) / 128;
-              sum += normalized * normalized;
-            }
-            const rms = Math.sqrt(sum / entry.data.length);
-            const threshold = entry.speaking ? SPEECH_CONTINUE_RMS : SPEECH_START_RMS;
+            try {
+              entry.analyser.getByteTimeDomainData(entry.data);
+              let sum = 0;
+              for (let i = 0; i < entry.data.length; i++) {
+                const normalized = (entry.data[i] - 128) / 128;
+                sum += normalized * normalized;
+              }
+              const rms = Math.sqrt(sum / entry.data.length);
+              const threshold = entry.speaking ? SPEECH_CONTINUE_RMS : SPEECH_START_RMS;
 
-            if (rms >= threshold) {
-              entry.lastSpokeAt = now;
-              nextSpeaking = true;
-            } else if (entry.speaking && now - entry.lastSpokeAt < HOLD_DELAY_MS) {
-              nextSpeaking = true;
+              if (rms >= threshold) {
+                entry.lastSpokeAt = now;
+                nextSpeaking = true;
+              } else if (entry.speaking && now - entry.lastSpokeAt < HOLD_DELAY_MS) {
+                nextSpeaking = true;
+              }
+            } catch {
+              nextSpeaking = false;
             }
           } else {
             entry.lastSpokeAt = 0;

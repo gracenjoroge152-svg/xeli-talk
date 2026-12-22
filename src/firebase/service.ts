@@ -1049,7 +1049,8 @@ export async function deleteNotification(uid: string, notificationId: string): P
 export function subscribeVoiceSignals(
   serverId: string,
   channelId: string,
-  onData: (signals: VoiceSignal[]) => void
+  onData: (signals: VoiceSignal[]) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const path = `servers/${serverId}/voiceSignals`;
   const q = query(
@@ -1060,7 +1061,13 @@ export function subscribeVoiceSignals(
   return onSnapshot(
     q,
     (snap) => onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<VoiceSignal, 'id'>) }))),
-    (err) => handleFirestoreError(err, OperationType.LIST, path)
+    (err) => {
+      if (onError) {
+        onError(err);
+      } else {
+        handleFirestoreError(err, OperationType.LIST, path);
+      }
+    }
   );
 }
 

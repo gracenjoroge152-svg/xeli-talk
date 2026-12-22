@@ -1412,6 +1412,7 @@ function XeliTalkShell() {
               screenSharing={voice.screenSharing}
               mediaError={voice.mediaError}
               connectedAt={voice.connectedAt}
+              joiningVoice={voice.joiningVoice}
               onJoin={(withVideo) =>
                 voice.joinVoice(activeServer.id, activeChannel.id, activeChannel.name, withVideo)
               }
