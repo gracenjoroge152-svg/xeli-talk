@@ -48,22 +48,33 @@ const StreamVideo: React.FC<{
   muted?: boolean;
   label: string;
   playTrigger?: number;
-  onPlaybackBlocked?: () => void;
-}> = ({ stream, muted = false, label, playTrigger = 0, onPlaybackBlocked }) => {
+}> = ({ stream, muted = true, label, playTrigger = 0 }) => {
   const ref = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (el.srcObject !== stream) {
-      el.srcObject = stream;
-    }
-    const p = el.play();
-    if (p && typeof p.catch === 'function') {
-      p.catch(() => {
-        if (!muted && onPlaybackBlocked) onPlaybackBlocked();
+    const attachAndPlay = () => {
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
+      const p = el.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
+    };
+    attachAndPlay();
+    const videoTracks = stream.getVideoTracks();
+    videoTracks.forEach((t) => {
+      t.addEventListener('unmute', attachAndPlay);
+    });
+    stream.addEventListener('addtrack', attachAndPlay);
+    return () => {
+      videoTracks.forEach((t) => {
+        t.removeEventListener('unmute', attachAndPlay);
       });
-    }
-  }, [stream, muted, playTrigger, onPlaybackBlocked]);
+      stream.removeEventListener('addtrack', attachAndPlay);
+    };
+  }, [stream, muted, playTrigger]);
   return (
     <video
       ref={ref}
@@ -319,7 +330,9 @@ export const VoiceRoomView: React.FC<VoiceRoomViewProps> = ({
             activeVideo && activeVideo.getVideoTracks().some((t) => t.readyState === 'live')
           );
           const showVideo = Boolean(
-            activeVideo && hasLiveVideoTrack && (isMe ? videoOn : p.videoOn)
+            activeVideo &&
+              hasLiveVideoTrack &&
+              (isMe ? videoOn : p.videoOn || p.screenSharing)
           );
 
           return (
@@ -330,8 +343,8 @@ export const VoiceRoomView: React.FC<VoiceRoomViewProps> = ({
                 isSpeaking ? 'xeli-speaker-tile--active' : ''
               }`}
             >
-              {/* Ensure remote audio-only streams are decoded & played out loud */}
-              {!isMe && p.stream && !showVideo && (
+              {/* Always play remote audio via a dedicated element so mobile <video> can stay muted and autoplay cleanly */}
+              {!isMe && p.stream && (
                 <RemoteAudio
                   stream={p.stream}
                   muted={deafened}
@@ -343,10 +356,9 @@ export const VoiceRoomView: React.FC<VoiceRoomViewProps> = ({
               {showVideo && activeVideo ? (
                 <StreamVideo
                   stream={activeVideo}
-                  muted={isMe || deafened}
+                  muted
                   label={`${p.name}'s video`}
                   playTrigger={playTrigger}
-                  onPlaybackBlocked={() => setAudioBlocked(true)}
                 />
               ) : (
                 <div className="flex flex-col items-center gap-3">

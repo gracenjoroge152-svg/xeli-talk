@@ -132,12 +132,10 @@ async function requestMediaStreamWithFallback(withVideo: boolean): Promise<{
     const stream = await navigator.mediaDevices.getUserMedia(preferred);
     return { stream, videoFallbackUsed: false };
   } catch (firstErr) {
-    // If the user explicitly denied mic-only access, don't spam another prompt
     if (!withVideo && isPermissionDeniedError(firstErr)) {
       throw firstErr;
     }
 
-    // Retry with simple constraints (fixes OverconstrainedError / WebView quirks on Android & iOS)
     try {
       const simpleStream = await navigator.mediaDevices.getUserMedia({
         audio: true,
@@ -145,7 +143,6 @@ async function requestMediaStreamWithFallback(withVideo: boolean): Promise<{
       });
       return { stream: simpleStream, videoFallbackUsed: false };
     } catch (secondErr) {
-      // If joining with video failed (e.g., camera denied/busy on phone), fall back to audio-only
       if (withVideo) {
         const audioOnlyStream = await navigator.mediaDevices.getUserMedia({
           audio: true,
@@ -156,6 +153,25 @@ async function requestMediaStreamWithFallback(withVideo: boolean): Promise<{
       throw secondErr;
     }
   }
+}
+
+function getTransceiverByKind(
+  pc: RTCPeerConnection,
+  kind: 'audio' | 'video'
+): RTCRtpTransceiver | undefined {
+  return pc.getTransceivers().find((t) => {
+    const senderKind = t.sender.track?.kind;
+    const receiverKind = t.receiver.track?.kind;
+    return senderKind === kind || receiverKind === kind;
+  });
+}
+
+function signalTimestampMs(sig: VoiceSignal): number {
+  const ts = sig.createdAt as { toMillis?: () => number; seconds?: number } | null | undefined;
+  if (!ts) return 0;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+  return 0;
 }
 
 export function useWebRTCVoice(profile: UserProfile | null) {
@@ -182,7 +198,10 @@ export function useWebRTCVoice(profile: UserProfile | null) {
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const processedSignalsRef = useRef<Set<string>>(new Set());
+  const lastStateTsByUidRef = useRef<Map<string, number>>(new Map());
   const joinSignalIdRef = useRef<string | null>(null);
+  const stateSignalIdRef = useRef<string | null>(null);
+  const sentSignalIdsRef = useRef<string[]>([]);
   const micBusyRef = useRef(false);
   const joiningRef = useRef(false);
 
@@ -215,6 +234,21 @@ export function useWebRTCVoice(profile: UserProfile | null) {
     fromName: (p.displayName || 'User').trim().slice(0, 40) || 'User',
     fromAvatar: (p.avatarPreset || 'cyber-blue').trim().slice(0, 40) || 'cyber-blue',
   });
+
+  const trackAndSendSignal = useCallback(
+    async (serverId: string, signal: Omit<VoiceSignal, 'id' | 'createdAt'>): Promise<string> => {
+      const id = await sendVoiceSignal(serverId, signal);
+      if (signal.type === 'offer' || signal.type === 'answer' || signal.type === 'candidate') {
+        sentSignalIdsRef.current.push(id);
+        if (sentSignalIdsRef.current.length > 60) {
+          const oldest = sentSignalIdsRef.current.shift();
+          if (oldest) deleteVoiceSignal(serverId, oldest).catch(() => {});
+        }
+      }
+      return id;
+    },
+    []
+  );
 
   const warmAudioContext = useCallback(() => {
     const AudioCtx = getAudioContextConstructor();
@@ -317,6 +351,12 @@ export function useWebRTCVoice(profile: UserProfile | null) {
       const cId = activeChannelIdRef.current;
       if (!p || !sId || !cId) return;
 
+      const prevStateId = stateSignalIdRef.current;
+      stateSignalIdRef.current = null;
+      if (prevStateId) {
+        deleteVoiceSignal(sId, prevStateId).catch(() => {});
+      }
+
       const id = safeSignalIdentity(p);
       sendVoiceSignal(sId, {
         channelId: cId,
@@ -328,7 +368,15 @@ export function useWebRTCVoice(profile: UserProfile | null) {
         deafened: overrides?.deafened ?? deafenedRef.current,
         videoOn: overrides?.videoOn ?? videoOnRef.current,
         screenSharing: overrides?.screenSharing ?? screenSharingRef.current,
-      }).catch(() => {});
+      })
+        .then((newId) => {
+          if (activeChannelIdRef.current === cId) {
+            stateSignalIdRef.current = newId;
+          } else {
+            deleteVoiceSignal(sId, newId).catch(() => {});
+          }
+        })
+        .catch(() => {});
     },
     []
   );
@@ -341,44 +389,78 @@ export function useWebRTCVoice(profile: UserProfile | null) {
     );
   }, []);
 
-  const renegotiatePeer = useCallback(async (remoteUid: string, pc: RTCPeerConnection) => {
-    const p = profileRef.current;
-    const sId = activeServerIdRef.current;
-    const cId = activeChannelIdRef.current;
-    if (!p || !sId || !cId) return;
-    if (pc.signalingState !== 'stable') return;
-    try {
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      const id = safeSignalIdentity(p);
-      await sendVoiceSignal(sId, {
-        channelId: cId,
-        ...id,
-        toUid: remoteUid,
-        type: 'offer',
-        payload: JSON.stringify(offer),
-        micMuted: micMutedRef.current,
-        deafened: deafenedRef.current,
-        videoOn: videoOnRef.current,
-        screenSharing: screenSharingRef.current,
-      });
-    } catch {
-      // ignore renegotiation race
-    }
-  }, []);
+  const renegotiatePeer = useCallback(
+    async (remoteUid: string, pc: RTCPeerConnection) => {
+      const p = profileRef.current;
+      const sId = activeServerIdRef.current;
+      const cId = activeChannelIdRef.current;
+      if (!p || !sId || !cId) return;
+      if (pc.signalingState !== 'stable') return;
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        const id = safeSignalIdentity(p);
+        await trackAndSendSignal(sId, {
+          channelId: cId,
+          ...id,
+          toUid: remoteUid,
+          type: 'offer',
+          payload: JSON.stringify(offer),
+          micMuted: micMutedRef.current,
+          deafened: deafenedRef.current,
+          videoOn: videoOnRef.current,
+          screenSharing: screenSharingRef.current,
+        });
+      } catch {
+        // ignore renegotiation race
+      }
+    },
+    [trackAndSendSignal]
+  );
 
   const attachAudioTrackToPeers = useCallback(
     (track: MediaStreamTrack, stream: MediaStream) => {
       peersRef.current.forEach((pc, remoteUid) => {
-        const sender = pc.getSenders().find((s) => s.track?.kind === 'audio');
-        if (sender) {
-          sender.replaceTrack(track).catch(() => {});
-        } else {
+        const transceiver = getTransceiverByKind(pc, 'audio');
+        if (transceiver) {
+          if (transceiver.direction === 'recvonly' || transceiver.direction === 'inactive') {
+            transceiver.direction = 'sendrecv';
+            transceiver.sender.replaceTrack(track).catch(() => {});
+            renegotiatePeer(remoteUid, pc);
+          } else {
+            transceiver.sender.replaceTrack(track).catch(() => {});
+          }
+          return;
+        }
+        try {
+          pc.addTrack(track, stream);
+          renegotiatePeer(remoteUid, pc);
+        } catch {
+          // Ignore if track already attached or pc closed
+        }
+      });
+    },
+    [renegotiatePeer]
+  );
+
+  const attachVideoTrackToPeers = useCallback(
+    (track: MediaStreamTrack | null, stream: MediaStream | null) => {
+      peersRef.current.forEach((pc, remoteUid) => {
+        const transceiver = getTransceiverByKind(pc, 'video');
+        if (transceiver) {
+          transceiver.sender.replaceTrack(track).catch(() => {});
+          if (track && (transceiver.direction === 'recvonly' || transceiver.direction === 'inactive')) {
+            transceiver.direction = 'sendrecv';
+            renegotiatePeer(remoteUid, pc);
+          }
+          return;
+        }
+        if (track && stream) {
           try {
             pc.addTrack(track, stream);
             renegotiatePeer(remoteUid, pc);
           } catch {
-            // Ignore if track already attached or pc closed
+            // Ignore if pc closed
           }
         }
       });
@@ -411,6 +493,7 @@ export function useWebRTCVoice(profile: UserProfile | null) {
     newTrack.onended = () => {
       setMicActive(false);
       setMicMuted(true);
+      micMutedRef.current = true;
       setMicStatus('error');
       setMicError('Microphone disconnected or stopped by the browser.');
       stopLevelMeter(false);
@@ -435,6 +518,7 @@ export function useWebRTCVoice(profile: UserProfile | null) {
     peersRef.current.forEach((pc) => pc.close());
     peersRef.current.clear();
     pendingCandidatesRef.current.clear();
+    lastStateTsByUidRef.current.clear();
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => {
         t.onended = null;
@@ -453,9 +537,12 @@ export function useWebRTCVoice(profile: UserProfile | null) {
     setScreenStream(null);
     setMicActive(false);
     setMicMuted(false);
+    micMutedRef.current = false;
     setMicStatus('off');
     setVideoOn(false);
+    videoOnRef.current = false;
     setScreenSharing(false);
+    screenSharingRef.current = false;
     setParticipants([]);
     setConnectedAt(null);
     processedSignalsRef.current.clear();
@@ -465,13 +552,19 @@ export function useWebRTCVoice(profile: UserProfile | null) {
     const sId = activeServerIdRef.current;
     const cId = activeChannelIdRef.current;
     const jId = joinSignalIdRef.current;
+    const stId = stateSignalIdRef.current;
+    const sentIds = sentSignalIdsRef.current.splice(0, sentSignalIdsRef.current.length);
     const p = profileRef.current;
 
+    joinSignalIdRef.current = null;
+    stateSignalIdRef.current = null;
+
     if (sId && cId && p) {
-      if (jId) {
-        await deleteVoiceSignal(sId, jId);
-        joinSignalIdRef.current = null;
-      }
+      if (jId) deleteVoiceSignal(sId, jId).catch(() => {});
+      if (stId) deleteVoiceSignal(sId, stId).catch(() => {});
+      sentIds.forEach((sigId) => {
+        deleteVoiceSignal(sId, sigId).catch(() => {});
+      });
       try {
         const id = safeSignalIdentity(p);
         await sendVoiceSignal(sId, {
@@ -509,7 +602,6 @@ export function useWebRTCVoice(profile: UserProfile | null) {
         return;
       }
 
-      // Warm/unlock Web Audio synchronously during the user tap gesture (critical for iOS Safari / Android Chrome)
       warmAudioContext();
 
       joiningRef.current = true;
@@ -529,8 +621,8 @@ export function useWebRTCVoice(profile: UserProfile | null) {
           setMediaError(support.reason);
           setMicStatus('error');
           setMicMuted(true);
+          micMutedRef.current = true;
           setMicActive(false);
-          // Do not enter a broken call state if WebRTC itself is unavailable
           if (typeof RTCPeerConnection === 'undefined') {
             return;
           }
@@ -561,6 +653,7 @@ export function useWebRTCVoice(profile: UserProfile | null) {
               audioTrack.onended = () => {
                 setMicActive(false);
                 setMicMuted(true);
+                micMutedRef.current = true;
                 setMicStatus('error');
                 setMicError('Microphone disconnected or stopped by the browser.');
                 stopLevelMeter(false);
@@ -576,6 +669,7 @@ export function useWebRTCVoice(profile: UserProfile | null) {
             localStreamRef.current = stream;
             setLocalStream(stream);
             setVideoOn(hasVideo);
+            videoOnRef.current = hasVideo;
             setMicActive(hasAudio && !micMutedRef.current);
             setMicStatus(hasAudio ? (micMutedRef.current ? 'muted' : 'live') : 'error');
 
@@ -594,11 +688,13 @@ export function useWebRTCVoice(profile: UserProfile | null) {
             setMediaError(`${friendly} Joined in listen-only mode.`);
             setMicActive(false);
             setMicMuted(true);
+            micMutedRef.current = true;
             setMicStatus('error');
           }
         }
 
         const initialMuted = !hasAudio || micMutedRef.current;
+        micMutedRef.current = initialMuted;
         setActiveServerId(serverId);
         setActiveChannelId(channelId);
         setActiveChannelName(channelName);
@@ -675,23 +771,30 @@ export function useWebRTCVoice(profile: UserProfile | null) {
       if (existing) return existing;
 
       const pc = new RTCPeerConnection(ICE_CONFIG);
+
+      // Always pre-negotiate BOTH audio and video sendrecv transceivers so turning camera ON/OFF
+      // or unmuting from listen-only works instantly across phones without dropped m-lines!
+      const audioTransceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
+      const videoTransceiver = pc.addTransceiver('video', { direction: 'sendrecv' });
+
       const local = localStreamRef.current;
-      if (local) {
-        local.getTracks().forEach((track) => {
-          pc.addTrack(track, local);
-        });
+      const localAudio = local?.getAudioTracks().find((t) => t.readyState === 'live') ?? null;
+      const localVideo = local?.getVideoTracks().find((t) => t.readyState === 'live') ?? null;
+      const screenVideo =
+        screenStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live') ?? null;
+
+      if (localAudio) {
+        audioTransceiver.sender.replaceTrack(localAudio).catch(() => {});
       }
-      const screen = screenStreamRef.current;
-      if (screen) {
-        screen.getVideoTracks().forEach((track) => {
-          pc.addTrack(track, screen);
-        });
+      const preferredVideo = screenVideo || localVideo;
+      if (preferredVideo) {
+        videoTransceiver.sender.replaceTrack(preferredVideo).catch(() => {});
       }
 
       pc.onicecandidate = (event) => {
         if (event.candidate) {
           const id = safeSignalIdentity(profile);
-          sendVoiceSignal(activeServerId, {
+          trackAndSendSignal(activeServerId, {
             channelId: activeChannelId,
             ...id,
             toUid: remoteUid,
@@ -706,31 +809,32 @@ export function useWebRTCVoice(profile: UserProfile | null) {
       };
 
       pc.ontrack = (event) => {
-        const incomingStream = event.streams?.[0] || new MediaStream([event.track]);
+        const incomingTrack = event.track;
+        const incomingStream = event.streams?.[0] || new MediaStream([incomingTrack]);
+
         setParticipants((prev) => {
           const found = prev.find((item) => item.uid === remoteUid);
           if (found) {
-            let nextStream = incomingStream;
-            if (found.stream && found.stream !== incomingStream) {
-              const merged = new MediaStream();
+            const merged = new MediaStream();
+            if (found.stream) {
               found.stream.getTracks().forEach((t) => {
-                if (t.readyState === 'live') merged.addTrack(t);
-              });
-              incomingStream.getTracks().forEach((t) => {
-                if (!merged.getTracks().some((existingTrack) => existingTrack.id === t.id)) {
+                if (t.readyState === 'live' && t.id !== incomingTrack.id) {
                   merged.addTrack(t);
                 }
               });
-              nextStream = merged;
             }
+            incomingStream.getTracks().forEach((t) => {
+              if (!merged.getTracks().some((existingTrack) => existingTrack.id === t.id)) {
+                merged.addTrack(t);
+              }
+            });
+            if (!merged.getTracks().some((existingTrack) => existingTrack.id === incomingTrack.id)) {
+              merged.addTrack(incomingTrack);
+            }
+            // Keep videoOn strictly controlled by peer's signaling state so pre-negotiated
+            // sendrecv video transceivers never show a black box for audio-only users!
             return prev.map((item) =>
-              item.uid === remoteUid
-                ? {
-                    ...item,
-                    stream: nextStream,
-                    videoOn: item.videoOn || nextStream.getVideoTracks().length > 0,
-                  }
-                : item
+              item.uid === remoteUid ? { ...item, stream: merged } : item
             );
           }
           return [
@@ -741,7 +845,7 @@ export function useWebRTCVoice(profile: UserProfile | null) {
               avatarPreset: remoteAvatar,
               micMuted: false,
               deafened: false,
-              videoOn: incomingStream.getVideoTracks().length > 0,
+              videoOn: false,
               screenSharing: false,
               stream: incomingStream,
             },
@@ -763,9 +867,17 @@ export function useWebRTCVoice(profile: UserProfile | null) {
           processedSignalsRef.current.add(sig.id);
 
           if (sig.type === 'join' || sig.type === 'state') {
+            const ts = signalTimestampMs(sig);
+            const prevTs = lastStateTsByUidRef.current.get(sig.fromUid) ?? -1;
+            const shouldApplyState = sig.type === 'state' ? ts >= prevTs || ts === 0 : ts >= prevTs;
+            if (ts > 0 && ts >= prevTs) {
+              lastStateTsByUidRef.current.set(sig.fromUid, ts);
+            }
+
             setParticipants((prev) => {
               const exists = prev.find((item) => item.uid === sig.fromUid);
               if (exists) {
+                if (!shouldApplyState) return prev;
                 return prev.map((item) =>
                   item.uid === sig.fromUid
                     ? {
@@ -798,7 +910,7 @@ export function useWebRTCVoice(profile: UserProfile | null) {
                 const offer = await pc.createOffer();
                 await pc.setLocalDescription(offer);
                 const id = safeSignalIdentity(profile);
-                await sendVoiceSignal(activeServerId, {
+                await trackAndSendSignal(activeServerId, {
                   channelId: activeChannelId,
                   ...id,
                   toUid: sig.fromUid,
@@ -820,17 +932,25 @@ export function useWebRTCVoice(profile: UserProfile | null) {
               peersRef.current.delete(sig.fromUid);
             }
             pendingCandidatesRef.current.delete(sig.fromUid);
+            lastStateTsByUidRef.current.delete(sig.fromUid);
             setParticipants((prev) => prev.filter((item) => item.uid !== sig.fromUid));
           } else if (sig.toUid === profile.uid && sig.type === 'offer') {
             try {
               const pc = getOrCreatePeer(sig.fromUid, sig.fromName, sig.fromAvatar);
               const offer = JSON.parse(sig.payload) as RTCSessionDescriptionInit;
+              const isPolite = profile.uid < sig.fromUid;
+
+              if (pc.signalingState !== 'stable') {
+                if (!isPolite) return;
+                await pc.setLocalDescription({ type: 'rollback' });
+              }
+
               await pc.setRemoteDescription(offer);
               await flushCandidates(sig.fromUid, pc);
               const answer = await pc.createAnswer();
               await pc.setLocalDescription(answer);
               const id = safeSignalIdentity(profile);
-              await sendVoiceSignal(activeServerId, {
+              await trackAndSendSignal(activeServerId, {
                 channelId: activeChannelId,
                 ...id,
                 toUid: sig.fromUid,
@@ -882,7 +1002,7 @@ export function useWebRTCVoice(profile: UserProfile | null) {
     );
 
     return () => unsub();
-  }, [activeServerId, activeChannelId, profile]);
+  }, [activeServerId, activeChannelId, profile, trackAndSendSignal]);
 
   const toggleMute = useCallback(async () => {
     if (micBusyRef.current) return;
@@ -900,6 +1020,7 @@ export function useWebRTCVoice(profile: UserProfile | null) {
         liveAudioTracks.forEach((t) => {
           t.enabled = false;
         });
+        micMutedRef.current = true;
         setMicMuted(true);
         setMicActive(false);
         setMicStatus('muted');
@@ -913,6 +1034,7 @@ export function useWebRTCVoice(profile: UserProfile | null) {
         setMicStatus('connecting');
         try {
           await acquireAudioTrack();
+          micMutedRef.current = false;
           setMicMuted(false);
           setMicActive(true);
           setMicStatus('live');
@@ -920,6 +1042,7 @@ export function useWebRTCVoice(profile: UserProfile | null) {
           broadcastState({ micMuted: false });
         } catch (err) {
           const msg = formatMediaError(err, 'mic');
+          micMutedRef.current = true;
           setMicError(msg);
           setMediaError(msg);
           setMicMuted(true);
@@ -936,6 +1059,7 @@ export function useWebRTCVoice(profile: UserProfile | null) {
 
   const toggleDeafen = useCallback(() => {
     const next = !deafenedRef.current;
+    deafenedRef.current = next;
     setDeafened(next);
     syncOwnParticipant({ deafened: next });
     broadcastState({ deafened: next });
@@ -965,20 +1089,12 @@ export function useWebRTCVoice(profile: UserProfile | null) {
           : [];
         const combined = new MediaStream([...existingAudioTracks, videoTrack]);
         localStreamRef.current = combined;
+        videoOnRef.current = true;
         setLocalStream(combined);
         setVideoOn(true);
         syncOwnParticipant({ stream: combined, videoOn: true });
         broadcastState({ videoOn: true });
-
-        peersRef.current.forEach((pc, remoteUid) => {
-          const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-          if (sender) {
-            sender.replaceTrack(videoTrack).catch(() => {});
-          } else {
-            pc.addTrack(videoTrack, combined);
-            renegotiatePeer(remoteUid, pc);
-          }
-        });
+        attachVideoTrackToPeers(videoTrack, combined);
       } catch (err) {
         setMediaError(formatMediaError(err, 'camera'));
       }
@@ -993,10 +1109,14 @@ export function useWebRTCVoice(profile: UserProfile | null) {
         setLocalStream(nextStream);
         syncOwnParticipant({ stream: nextStream, videoOn: false });
       }
+      const screenVideo =
+        screenStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live') ?? null;
+      attachVideoTrackToPeers(screenVideo, screenStreamRef.current);
+      videoOnRef.current = false;
       setVideoOn(false);
       broadcastState({ videoOn: false });
     }
-  }, [broadcastState, renegotiatePeer, syncOwnParticipant]);
+  }, [attachVideoTrackToPeers, broadcastState, syncOwnParticipant]);
 
   const toggleScreenShare = useCallback(async () => {
     setMediaError('');
@@ -1012,18 +1132,24 @@ export function useWebRTCVoice(profile: UserProfile | null) {
       try {
         const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
         screenStreamRef.current = display;
+        screenSharingRef.current = true;
         setScreenStream(display);
         setScreenSharing(true);
-        broadcastState({ screenSharing: true });
         const track = display.getVideoTracks()[0];
         if (track) {
+          attachVideoTrackToPeers(track, display);
           track.onended = () => {
+            screenSharingRef.current = false;
             setScreenSharing(false);
             setScreenStream(null);
             screenStreamRef.current = null;
+            const camTrack =
+              localStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live') ?? null;
+            attachVideoTrackToPeers(camTrack, localStreamRef.current);
             broadcastState({ screenSharing: false });
           };
         }
+        broadcastState({ screenSharing: true });
       } catch (err) {
         setMediaError(formatMediaError(err, 'screen'));
       }
@@ -1032,11 +1158,15 @@ export function useWebRTCVoice(profile: UserProfile | null) {
         screenStreamRef.current.getTracks().forEach((t) => t.stop());
         screenStreamRef.current = null;
       }
+      screenSharingRef.current = false;
       setScreenStream(null);
       setScreenSharing(false);
+      const camTrack =
+        localStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live') ?? null;
+      attachVideoTrackToPeers(camTrack, localStreamRef.current);
       broadcastState({ screenSharing: false });
     }
-  }, [broadcastState]);
+  }, [attachVideoTrackToPeers, broadcastState]);
 
   const clearMediaError = useCallback(() => {
     setMediaError('');
@@ -1050,7 +1180,6 @@ export function useWebRTCVoice(profile: UserProfile | null) {
     });
   }, []);
 
-  // Cleanup on unmount
   useEffect(() => {
     return () => {
       cleanupMediaAndPeers();
